@@ -1,0 +1,6 @@
+{
+  "name": "GIRMAIC WORLDLINK",
+  "description": "One World. Every Language. Every Voice. Global multilingual social communication and creator ecosystem founded by Mr. Girma Haile Bunaro.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

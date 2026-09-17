@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "GIRMAIC WORLDLINK",
+  "short_name": "WORLDLINK",
+  "description": "One World. Every Language. Every Voice. Global Multilingual Social Communication & Creator Ecosystem.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#090d16",
+  "background_color": "#090d16",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
