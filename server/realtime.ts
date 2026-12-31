@@ -1,38 +1,54 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server } from 'http';
+import crypto from 'crypto';
 
 export interface ClientConnection {
   ws: WebSocket;
   userId: string;
   username: string;
+  displayName: string;
+  isAuthenticated: boolean;
   currentRoom?: string; // conversationId, liveStreamId, or callRoomId
   bandwidthMode: string;
   lastPing: number;
 }
 
+export interface WsAuthValidator {
+  verifyToken: (token: string) => { userId: string; username: string; displayName: string; bandwidthMode: string } | null;
+  canJoinRoom: (userId: string | null, roomId: string) => boolean;
+}
+
 export class RealtimeManager {
   private wss: WebSocketServer | null = null;
   private clients: Map<WebSocket, ClientConnection> = new Map();
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private validator: WsAuthValidator | null = null;
 
-  public init(server: Server) {
-    this.wss = new WebSocketServer({ server, path: '/ws' });
+  public init(server: Server, validator?: WsAuthValidator) {
+    this.validator = validator || null;
+    this.wss = new WebSocketServer({
+      server,
+      path: '/ws',
+      maxPayload: 64 * 1024, // 64KB max message size to guard against memory exhaustion
+    });
 
     this.wss.on('connection', (ws: WebSocket) => {
       const conn: ClientConnection = {
         ws,
-        userId: 'guest-' + Math.random().toString(36).substring(7),
+        userId: 'guest-' + crypto.randomUUID(),
         username: 'Guest',
+        displayName: 'Guest',
+        isAuthenticated: false,
         bandwidthMode: 'standard',
         lastPing: Date.now(),
       };
       this.clients.set(ws, conn);
 
-      // Send initial welcome message
       this.sendToClient(ws, {
         type: 'CONNECTED',
         payload: {
           clientId: conn.userId,
-          stunServer: 'stun:stun.l.google.com:19302',
+          stunServer: process.env.STUN_SERVER_URL || 'stun:stun.l.google.com:19302',
           serverTime: new Date().toISOString(),
           welcome: 'Connected to GIRMAIC WORLDLINK Realtime Node',
         },
@@ -40,7 +56,10 @@ export class RealtimeManager {
 
       ws.on('message', (raw: string | Buffer) => {
         try {
-          const msg = JSON.parse(raw.toString());
+          const text = raw.toString();
+          if (text.length > 64 * 1024) return;
+          const msg = JSON.parse(text);
+          if (!msg || typeof msg.type !== 'string') return;
           this.handleMessage(ws, msg);
         } catch (e) {
           console.error('Error parsing WS message:', e);
@@ -67,11 +86,14 @@ export class RealtimeManager {
       });
     });
 
-    // Periodic heartbeat
-    setInterval(() => {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+    }
+
+    this.heartbeatTimer = setInterval(() => {
       const now = Date.now();
       for (const [ws, conn] of this.clients.entries()) {
-        if (now - conn.lastPing > 45000) {
+        if (now - conn.lastPing > 60000) {
           ws.terminate();
           this.clients.delete(ws);
         }
@@ -81,22 +103,64 @@ export class RealtimeManager {
     console.log('GIRMAIC WORLDLINK Realtime WebSocket & WebRTC Signaling Server active at /ws');
   }
 
-  private handleMessage(ws: WebSocket, msg: { type: string; payload: any }) {
+  public shutdown() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    this.wss?.close();
+    this.clients.clear();
+  }
+
+  private handleMessage(ws: WebSocket, msg: { type: string; payload?: any }) {
     const client = this.clients.get(ws);
     if (!client) return;
     client.lastPing = Date.now();
+    const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
 
     switch (msg.type) {
-      case 'AUTH':
-        client.userId = msg.payload.userId || client.userId;
-        client.username = msg.payload.username || client.username;
-        client.bandwidthMode = msg.payload.bandwidthMode || 'standard';
-        this.sendToClient(ws, { type: 'AUTH_OK', payload: { userId: client.userId } });
+      case 'AUTH': {
+        const token = typeof payload.token === 'string' ? payload.token : '';
+        if (this.validator && token) {
+          const verified = this.validator.verifyToken(token);
+          if (!verified) {
+            this.sendToClient(ws, { type: 'AUTH_ERROR', payload: { error: 'Invalid session token' } });
+            return;
+          }
+          client.userId = verified.userId;
+          client.username = verified.username;
+          client.displayName = verified.displayName;
+          client.bandwidthMode = verified.bandwidthMode || 'standard';
+          client.isAuthenticated = true;
+          this.sendToClient(ws, { type: 'AUTH_OK', payload: { userId: client.userId } });
+        } else {
+          client.isAuthenticated = false;
+          if (typeof payload.bandwidthMode === 'string') {
+            client.bandwidthMode = payload.bandwidthMode;
+          }
+          this.sendToClient(ws, { type: 'AUTH_OK', payload: { userId: client.userId, guest: true } });
+        }
         break;
+      }
 
-      case 'JOIN_ROOM':
-        // Join conversation, call room, or live stream
-        client.currentRoom = msg.payload.roomId;
+      case 'JOIN_ROOM': {
+        const roomId = typeof payload.roomId === 'string' ? payload.roomId.slice(0, 128) : '';
+        if (!roomId) return;
+        if (this.validator && !this.validator.canJoinRoom(client.isAuthenticated ? client.userId : null, roomId)) {
+          this.sendToClient(ws, { type: 'ROOM_ERROR', payload: { error: 'Access denied to room' } });
+          return;
+        }
+        if (client.currentRoom && client.currentRoom !== roomId) {
+          this.broadcastToRoom(
+            client.currentRoom,
+            {
+              type: 'USER_LEFT',
+              payload: { userId: client.userId, username: client.username },
+            },
+            ws
+          );
+        }
+        client.currentRoom = roomId;
         this.sendToClient(ws, { type: 'JOINED_ROOM', payload: { roomId: client.currentRoom } });
         this.broadcastToRoom(
           client.currentRoom,
@@ -107,6 +171,7 @@ export class RealtimeManager {
           ws
         );
         break;
+      }
 
       case 'LEAVE_ROOM':
         if (client.currentRoom) {
@@ -122,45 +187,54 @@ export class RealtimeManager {
         }
         break;
 
-      case 'CHAT_MESSAGE':
-        if (client.currentRoom) {
-          this.broadcastToRoom(client.currentRoom, {
-            type: 'CHAT_MESSAGE',
-            payload: {
-              ...msg.payload,
-              senderId: client.userId,
-              senderName: client.username,
-              timestamp: new Date().toISOString(),
-            },
-          });
-        }
+      case 'CHAT_MESSAGE': {
+        if (!client.currentRoom || !client.isAuthenticated) return;
+        const content = typeof payload.content === 'string' ? payload.content.trim().slice(0, 2000) : '';
+        if (!content) return;
+        this.broadcastToRoom(client.currentRoom, {
+          type: 'CHAT_MESSAGE',
+          payload: {
+            content,
+            lang: typeof payload.lang === 'string' ? payload.lang.slice(0, 10) : 'en',
+            senderId: client.userId,
+            senderName: client.displayName,
+            timestamp: new Date().toISOString(),
+          },
+        });
         break;
+      }
 
-      case 'LIVE_REACTION':
-        if (client.currentRoom) {
-          this.broadcastToRoom(client.currentRoom, {
-            type: 'LIVE_REACTION',
-            payload: {
-              reaction: msg.payload.reaction,
-              senderId: client.userId,
-            },
-          });
-        }
+      case 'LIVE_REACTION': {
+        if (!client.currentRoom) return;
+        const reaction = typeof payload.reaction === 'string' ? payload.reaction.slice(0, 16) : '';
+        if (!reaction) return;
+        this.broadcastToRoom(client.currentRoom, {
+          type: 'LIVE_REACTION',
+          payload: {
+            reaction,
+            senderId: client.userId,
+          },
+        });
         break;
+      }
 
-      // WebRTC Peer-to-Peer Signaling (Video & Voice Calls)
+      // WebRTC Peer-to-Peer Signaling (requires authenticated sender)
       case 'WEBRTC_OFFER':
       case 'WEBRTC_ANSWER':
       case 'WEBRTC_CANDIDATE':
       case 'WEBRTC_CALL_INVITE':
-      case 'WEBRTC_CALL_END':
-        if (msg.payload.targetUserId) {
-          this.sendToUser(msg.payload.targetUserId, {
+      case 'WEBRTC_CALL_END': {
+        if (!client.isAuthenticated) {
+          this.sendToClient(ws, { type: 'AUTH_ERROR', payload: { error: 'Sign in required for calling' } });
+          return;
+        }
+        if (typeof payload.targetUserId === 'string' && payload.targetUserId) {
+          this.sendToUser(payload.targetUserId, {
             type: msg.type,
             payload: {
-              ...msg.payload,
+              ...payload,
               senderId: client.userId,
-              senderName: client.username,
+              senderName: client.displayName,
             },
           });
         } else if (client.currentRoom) {
@@ -169,15 +243,16 @@ export class RealtimeManager {
             {
               type: msg.type,
               payload: {
-                ...msg.payload,
+                ...payload,
                 senderId: client.userId,
-                senderName: client.username,
+                senderName: client.displayName,
               },
             },
             ws
           );
         }
         break;
+      }
 
       case 'PING':
         this.sendToClient(ws, { type: 'PONG', payload: { time: Date.now() } });

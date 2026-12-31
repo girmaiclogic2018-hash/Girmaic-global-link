@@ -9,10 +9,11 @@ import {
   PlusCircle,
   Crown,
   LayoutGrid,
+  Globe2,
 } from 'lucide-react';
 import { User } from '../types';
 
-export type TabType = 'feed' | 'reels' | 'messages' | 'live' | 'communities' | 'creator' | 'founder';
+export type TabType = 'feed' | 'reels' | 'messages' | 'live' | 'communities' | 'creator' | 'about' | 'founder';
 
 interface NavigationProps {
   activeTab: TabType;
@@ -31,7 +32,7 @@ export const Navigation: React.FC<NavigationProps> = ({
   unreadCount = 0,
   activeLiveCount = 2,
 }) => {
-  const isFounder = currentUser?.role === 'founder' || currentUser?.email === 'girmaiclogic2018@gmail.com';
+  const isFounder = currentUser?.role === 'founder' || currentUser?.role === 'admin';
 
   const navItems: Array<{ id: TabType; label: string; icon: React.FC<{ className?: string }>; badge?: number | string }> = [
     { id: 'feed', label: 'Feed', icon: Compass },
@@ -40,6 +41,7 @@ export const Navigation: React.FC<NavigationProps> = ({
     { id: 'live', label: 'Live Stream', icon: Radio, badge: activeLiveCount > 0 ? 'LIVE' : undefined },
     { id: 'communities', label: 'Communities', icon: Users2 },
     { id: 'creator', label: 'Creator Studio', icon: Sparkles },
+    { id: 'about', label: 'Founder & 2027', icon: Globe2 },
   ];
 
   if (isFounder) {

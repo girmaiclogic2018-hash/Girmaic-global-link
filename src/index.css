@@ -2,14 +2,20 @@
 
 @layer base {
   :root {
-    --font-heading: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-heading: 'Outfit', 'Noto Sans Ethiopic', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', 'Noto Sans Ethiopic', 'Noto Sans Arabic', -apple-system, BlinkMacSystemFont, sans-serif;
+    --habesha-obsidian: #06090f;
+    --habesha-indigo: #0c121e;
+    --habesha-ivory: #f6f2e8;
+    --habesha-gold: #d9a538;
+    --habesha-emerald: #148a5b;
+    --habesha-crimson: #b9313d;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #070b13;
-    color: #e2e8f0;
+    background-color: var(--habesha-obsidian);
+    color: var(--habesha-ivory);
     overflow-x: hidden;
   }
 
@@ -17,6 +23,26 @@
     font-family: var(--font-heading);
     letter-spacing: -0.02em;
   }
+}
+
+/* Signature modern Habesha Tibeb woven hairline accent */
+.habesha-tibeb-bar {
+  background-image: repeating-linear-gradient(
+    90deg,
+    #148a5b 0px,
+    #148a5b 24px,
+    #f6f2e8 24px,
+    #f6f2e8 27px,
+    #d9a538 27px,
+    #d9a538 56px,
+    #f6f2e8 56px,
+    #f6f2e8 59px,
+    #b9313d 59px,
+    #b9313d 83px,
+    #d9a538 83px,
+    #d9a538 92px
+  );
+  background-size: 92px 100%;
 }
 
 /* Custom modern scrollbars */
@@ -35,11 +61,54 @@
   background: #334155;
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 /* Data-saver / Low-Bandwidth Mode transitions */
-.low-bandwidth-active * {
+.low-bandwidth-active *,
+.reduced-motion-active * {
   animation-duration: 0.001ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
+}
+
+/* Accessibility: High-Contrast Mode */
+.high-contrast-active {
+  background-color: #000000 !important;
+  color: #ffffff !important;
+}
+.high-contrast-active header,
+.high-contrast-active nav,
+.high-contrast-active article,
+.high-contrast-active .bg-slate-900,
+.high-contrast-active .bg-slate-950,
+.high-contrast-active .bg-\[\#070b13\]\/95,
+.high-contrast-active .bg-\[\#0b101c\] {
+  background-color: #000000 !important;
+  border-color: #facc15 !important;
+  color: #ffffff !important;
+}
+.high-contrast-active p,
+.high-contrast-active span,
+.high-contrast-active label {
+  color: #f8fafc;
+}
+.high-contrast-active button:focus-visible,
+.high-contrast-active input:focus-visible,
+.high-contrast-active textarea:focus-visible,
+.high-contrast-active select:focus-visible {
+  outline: 3px solid #facc15 !important;
+  outline-offset: 2px;
+}
+
+/* Accessibility: Larger Text Mode */
+.large-text-active {
+  font-size: 112.5%;
 }
 
 /* Subtle glowing pulse */

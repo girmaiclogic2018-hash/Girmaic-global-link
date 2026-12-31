@@ -1,5 +1,6 @@
 import {
   User,
+  PublicUserSummary,
   Post,
   Comment,
   DirectMessage,
@@ -8,20 +9,101 @@ import {
   Community,
   GovernanceProposal,
   ModerationCase,
+  NotificationItem,
   SystemHealthMetrics,
+  AuditLogEntry,
+  FounderInquiry,
+  ContactRecord,
+  CallHistoryEntry,
+  StudioMeeting,
 } from '../../src/types.js';
 import crypto from 'crypto';
+import { realtimeManager } from '../realtime.js';
+
+export interface UserSession {
+  userId: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !keyHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+export function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export function toPublicUserSummary(user: User): PublicUserSummary {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    avatarUrl: user.avatarUrl,
+    bio: user.bio,
+    primaryLanguage: user.primaryLanguage,
+    spokenLanguages: [...user.spokenLanguages],
+    location: user.privacy?.showLocation ? user.location : undefined,
+    isCreator: user.isCreator,
+    isVerified: user.isVerified,
+    verificationBadgeType: user.verificationBadgeType,
+    followerCount: user.followerCount,
+    followingCount: user.followingCount,
+    role: user.role,
+  };
+}
+
+export function toSelfUser(user: User): User {
+  return {
+    ...user,
+    spokenLanguages: [...user.spokenLanguages],
+    privacy: { ...user.privacy },
+  };
+}
 
 export class WorldLinkStore {
   public users: Map<string, User> = new Map();
+  public userCredentials: Map<string, string> = new Map(); // userId -> scrypt salt:hash
+  public founderClaimedHash: string | null = null;
+  public sessions: Map<string, UserSession> = new Map(); // sha256(token) -> session
+
   public posts: Map<string, Post> = new Map();
+  public postLikes: Map<string, Set<string>> = new Map(); // postId -> Set<userId>
+  public postBookmarks: Map<string, Set<string>> = new Map(); // postId -> Set<userId>
+  public postReposts: Map<string, Set<string>> = new Map(); // postId -> Set<userId>
+  public pollVotes: Map<string, Map<string, string>> = new Map(); // postId -> Map<userId, optionId>
+
   public comments: Map<string, Comment[]> = new Map(); // postId -> comments
   public conversations: Map<string, Conversation> = new Map();
   public messages: Map<string, DirectMessage[]> = new Map(); // conversationId -> messages
   public liveStreams: Map<string, LiveStream> = new Map();
   public communities: Map<string, Community> = new Map();
+  public communityMembers: Map<string, Set<string>> = new Map(); // communityId -> Set<userId>
   public proposals: Map<string, GovernanceProposal> = new Map();
+  public proposalVotes: Map<string, Map<string, 'yes' | 'no' | 'abstain'>> = new Map();
   public moderationCases: Map<string, ModerationCase> = new Map();
+  public notifications: NotificationItem[] = [];
+  public readNotificationIds: Map<string, Set<string>> = new Map(); // userId -> Set<notifId>
+  public googleSubs: Map<string, string> = new Map(); // Google sub -> userId
+  public auditLogs: AuditLogEntry[] = [];
+  public founderInquiries: FounderInquiry[] = [];
+  public contacts: Map<string, ContactRecord> = new Map();
+  public callHistory: CallHistoryEntry[] = [];
+  public studioMeetings: Map<string, StudioMeeting> = new Map();
+
   public transactions: Array<{
     id: string;
     senderId: string;
@@ -37,7 +119,7 @@ export class WorldLinkStore {
     memo?: string;
   }> = [];
 
-  public translationCache: Map<string, string> = new Map(); // hash(text+targetLang) -> translation
+  public translationCache: Map<string, string> = new Map();
   public startTime: number = Date.now();
   public translationsServedCount: number = 1420;
 
@@ -45,18 +127,164 @@ export class WorldLinkStore {
     this.seedInitialData();
   }
 
+  public createSession(userId: string): { token: string; expiresAt: number } {
+    const token = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashSessionToken(token);
+    const now = Date.now();
+    const expiresAt = now + 1000 * 60 * 60 * 24 * 7; // 7 days
+    this.sessions.set(tokenHash, { userId, createdAt: now, expiresAt });
+    return { token, expiresAt };
+  }
+
+  public verifySessionToken(token: string): User | null {
+    if (!token || typeof token !== 'string') return null;
+    const tokenHash = hashSessionToken(token);
+    const session = this.sessions.get(tokenHash);
+    if (!session) return null;
+    if (Date.now() > session.expiresAt) {
+      this.sessions.delete(tokenHash);
+      return null;
+    }
+    return this.users.get(session.userId) || null;
+  }
+
+  public revokeSessionToken(token: string): void {
+    if (!token) return;
+    this.sessions.delete(hashSessionToken(token));
+  }
+
+  public findUserByEmailOrUsername(identifier: string): User | undefined {
+    const norm = identifier.trim().toLowerCase();
+    for (const user of this.users.values()) {
+      if (user.email.toLowerCase() === norm || user.username.toLowerCase() === norm) {
+        return user;
+      }
+    }
+    return undefined;
+  }
+
+  public addAuditLog(entry: Omit<AuditLogEntry, 'id' | 'createdAt'>): AuditLogEntry {
+    const fullEntry: AuditLogEntry = {
+      ...entry,
+      id: 'audit-' + crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+    };
+    this.auditLogs.unshift(fullEntry);
+    if (this.auditLogs.length > 200) {
+      this.auditLogs = this.auditLogs.slice(0, 200);
+    }
+    return fullEntry;
+  }
+
+  public addFounderInquiry(
+    entry: Omit<FounderInquiry, 'id' | 'status' | 'createdAt'>
+  ): FounderInquiry {
+    const inquiry: FounderInquiry = {
+      ...entry,
+      id: 'inq-' + crypto.randomUUID().slice(0, 8),
+      status: 'new',
+      createdAt: new Date().toISOString(),
+    };
+    this.founderInquiries.unshift(inquiry);
+    if (this.founderInquiries.length > 200) {
+      this.founderInquiries.length = 200;
+    }
+    return inquiry;
+  }
+
+  public propagateUserProfileUpdate(user: User): void {
+    // Keep embedded author summaries consistent across posts, comments, live streams, and conversations
+    for (const post of this.posts.values()) {
+      if (post.authorId === user.id) {
+        post.author = {
+          id: user.id,
+          username: user.username,
+          displayName: user.displayName,
+          avatarUrl: user.avatarUrl,
+          isVerified: user.isVerified,
+          verificationBadgeType: user.verificationBadgeType,
+        };
+      }
+    }
+    for (const commList of this.comments.values()) {
+      for (const comm of commList) {
+        if (comm.authorId === user.id) {
+          comm.author = {
+            id: user.id,
+            username: user.username,
+            displayName: user.displayName,
+            avatarUrl: user.avatarUrl,
+          };
+        }
+      }
+    }
+    for (const stream of this.liveStreams.values()) {
+      if (stream.creatorId === user.id) {
+        stream.creator = toSelfUser(user);
+      }
+    }
+    for (const convo of this.conversations.values()) {
+      convo.participants = convo.participants.map((p) => (p.id === user.id ? toSelfUser(user) : p));
+    }
+  }
+
+  public addNotification(item: Omit<NotificationItem, 'id' | 'read' | 'createdAt'>): NotificationItem {
+    const notif: NotificationItem = {
+      ...item,
+      id: 'notif-' + crypto.randomUUID().slice(0, 8),
+      read: false,
+      createdAt: new Date().toISOString(),
+    };
+    this.notifications.unshift(notif);
+    if (this.notifications.length > 200) {
+      this.notifications.length = 200;
+    }
+    return notif;
+  }
+
+  public getNotificationsForUser(userId: string): NotificationItem[] {
+    const readSet = this.readNotificationIds.get(userId) || new Set<string>();
+    return this.notifications
+      .filter((n) => n.recipientId === 'all' || n.recipientId === userId)
+      .slice(0, 30)
+      .map((n) => ({
+        ...n,
+        read: readSet.has(n.id),
+      }));
+  }
+
+  public decoratePostForUser(post: Post, userId?: string): Post {
+    const likes = this.postLikes.get(post.id);
+    const bookmarks = this.postBookmarks.get(post.id);
+    const reposts = this.postReposts.get(post.id);
+    const pollVotesForPost = this.pollVotes.get(post.id);
+    return {
+      ...post,
+      hasLiked: userId ? Boolean(likes?.has(userId)) : false,
+      hasBookmarked: userId ? Boolean(bookmarks?.has(userId)) : false,
+      hasReposted: userId ? Boolean(reposts?.has(userId)) : false,
+      pollData: post.pollData
+        ? {
+            ...post.pollData,
+            options: post.pollData.options.map((o) => ({ ...o })),
+            userVotedOptionId: userId ? pollVotesForPost?.get(userId) : undefined,
+          }
+        : undefined,
+    };
+  }
+
   public seedInitialData() {
-    // 1. Founder Mr. Girma Haile Bunaro
+    // 1. Founder & Designer Mr. Girma Haile Bunaro
     const founderUser: User = {
       id: 'founder-girma-001',
       username: 'girma.bunaro',
       displayName: 'Mr. Girma Haile Bunaro',
       email: 'girmaiclogic2018@gmail.com',
-      avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
-      bio: 'Founder & Visionary of GIRMAIC WORLDLINK. Dedicating technological innovation to unite humanity across every language, culture, and voice.',
+      avatarUrl: '/founder-emblem.jpg',
+      bio: 'Founder & Designer of GIRMAIC WORLDLINK. Building a unified, native-language communication ecosystem designed to connect 8 billion people worldwide in 2027.',
       primaryLanguage: 'am',
       spokenLanguages: ['am', 'en', 'om', 'fr'],
-      location: 'Addis Ababa / Global',
+      location: 'Dire Dawa, Ethiopia · Global',
       isCreator: true,
       isVerified: true,
       verificationBadgeType: 'founder',
@@ -190,10 +418,10 @@ export class WorldLinkStore {
       },
       mediaType: 'image',
       mediaUrl: 'https://images.unsplash.com/photo-1522202176988-66273c2fd55f?w=1080&auto=format&fit=crop&q=80',
+      mediaAlt: 'Diverse group of multilingual creators collaborating happily around laptops in a sunlit workspace.',
       thumbnailUrl: 'https://images.unsplash.com/photo-1522202176988-66273c2fd55f?w=400&auto=format&fit=crop&q=80',
       tags: ['WorldLink', 'GlobalVoice', 'MultilingualAI', 'FounderVision'],
       likesCount: 1482,
-      hasLiked: true,
       commentsCount: 94,
       sharesCount: 388,
       repostsCount: 165,
@@ -226,6 +454,7 @@ export class WorldLinkStore {
       },
       mediaType: 'video',
       mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+      mediaAlt: 'Short cultural video reel showcasing vibrant East African storytelling and musical rhythms.',
       thumbnailUrl: 'https://images.unsplash.com/photo-1516026672322-bc52d61a55d5?w=600&auto=format&fit=crop&q=80',
       videoDurationSec: 42,
       tags: ['Culture', 'EastAfrica', 'Music', 'LiveStory'],
@@ -266,7 +495,6 @@ export class WorldLinkStore {
           { id: 'opt-3', text: 'Sub-second real-time translated subtitle streaming', votes: 1420 },
         ],
         totalVotes: 3550,
-        userVotedOptionId: 'opt-3',
       },
       tags: ['Governance', 'LowBandwidth', 'Democracy', 'TechForGood'],
       likesCount: 812,
@@ -330,7 +558,7 @@ export class WorldLinkStore {
     const liveStream1: LiveStream = {
       id: 'live-stream-01',
       creatorId: founderUser.id,
-      creator: founderUser,
+      creator: toSelfUser(founderUser),
       title: 'Global Inauguration Keynote: The Vision of Multilingual Harmony',
       description:
         'Live keynote with Mr. Girma Haile Bunaro answering questions from community members across 15 languages in real-time.',
@@ -349,7 +577,7 @@ export class WorldLinkStore {
     const liveStream2: LiveStream = {
       id: 'live-stream-02',
       creatorId: creatorAmina.id,
-      creator: creatorAmina,
+      creator: toSelfUser(creatorAmina),
       title: 'Live Acoustic Session & Swahili Language Workshop',
       description: 'Interactive session exploring musical storytelling with live multi-lingual translated lyrics.',
       category: 'Music & Culture',
@@ -375,7 +603,7 @@ export class WorldLinkStore {
       coverImageUrl: 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=900&auto=format&fit=crop&q=80',
       iconUrl: 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=150&auto=format&fit=crop&q=80',
       memberCount: 34100,
-      isJoined: true,
+      isJoined: false,
       isPrivate: false,
       rules: [
         'Respect every cultural voice and heritage.',
@@ -385,6 +613,7 @@ export class WorldLinkStore {
       proposalsCount: 8,
     };
     this.communities.set(comm1.id, comm1);
+    this.communityMembers.set(comm1.id, new Set([founderUser.id, creatorAmina.id]));
 
     const comm2: Community = {
       id: 'comm-east-africa',
@@ -396,12 +625,13 @@ export class WorldLinkStore {
       coverImageUrl: 'https://images.unsplash.com/photo-1489749798305-4fea3ae63d43?w=900&auto=format&fit=crop&q=80',
       iconUrl: 'https://images.unsplash.com/photo-1489749798305-4fea3ae63d43?w=150&auto=format&fit=crop&q=80',
       memberCount: 19800,
-      isJoined: true,
+      isJoined: false,
       isPrivate: false,
       rules: ['Community first', 'Low-bandwidth awareness', 'Foster youth digital literacy'],
       proposalsCount: 5,
     };
     this.communities.set(comm2.id, comm2);
+    this.communityMembers.set(comm2.id, new Set([founderUser.id, creatorAmina.id, creatorLuc.id]));
 
     // 7. Seed Governance Proposals
     const prop1: GovernanceProposal = {
@@ -415,7 +645,6 @@ export class WorldLinkStore {
       yesVotes: 4820,
       noVotes: 215,
       abstainVotes: 140,
-      userVote: 'yes',
       deadline: '2026-10-01T00:00:00.000Z',
       category: 'creator_economics',
     };
@@ -427,7 +656,7 @@ export class WorldLinkStore {
       id: convoId,
       type: 'direct',
       participantIds: [founderUser.id, creatorAmina.id],
-      participants: [founderUser, creatorAmina],
+      participants: [toSelfUser(founderUser), toSelfUser(creatorAmina)],
       unreadCount: 0,
       updatedAt: new Date(Date.now() - 600000).toISOString(),
     };
@@ -516,13 +745,137 @@ export class WorldLinkStore {
       createdAt: new Date(Date.now() - 86400000).toISOString(),
     };
     this.moderationCases.set(modCase.id, modCase);
+
+    // 11. Seed Initial Notifications
+    this.notifications = [
+      {
+        id: 'notif-seed-1',
+        recipientId: 'all',
+        type: 'proposal',
+        title: 'New Community Governance Proposal',
+        message: 'GWL-PIP 04: Creator Reward Pool Allocation Formula is open for global voting.',
+        actorName: 'GIRMAIC Governance',
+        targetTab: 'communities',
+        targetId: prop1.id,
+        read: false,
+        createdAt: new Date(Date.now() - 1000 * 60 * 18).toISOString(),
+      },
+      {
+        id: 'notif-seed-2',
+        recipientId: 'all',
+        type: 'mention',
+        title: 'Amina Kimani shared a cultural reel',
+        message: 'New Swahili storytelling reel with live multi-language subtitles is trending.',
+        actorName: creatorAmina.displayName,
+        actorAvatarUrl: creatorAmina.avatarUrl,
+        targetTab: 'reels',
+        targetId: postVideoReel.id,
+        read: false,
+        createdAt: new Date(Date.now() - 1000 * 60 * 55).toISOString(),
+      },
+      {
+        id: 'notif-seed-3',
+        recipientId: founderUser.id,
+        type: 'like',
+        title: 'High engagement on your keynote post',
+        message: 'Over 1,400 members reacted to the GIRMAIC WORLDLINK launch message.',
+        actorName: creatorLuc.displayName,
+        actorAvatarUrl: creatorLuc.avatarUrl,
+        targetTab: 'feed',
+        targetId: postFounder.id,
+        read: false,
+        createdAt: new Date(Date.now() - 1000 * 60 * 120).toISOString(),
+      },
+      {
+        id: 'notif-seed-4',
+        recipientId: founderUser.id,
+        type: 'tip',
+        title: 'Supporter subscription received',
+        message: 'Mateo Silva subscribed to the WorldLink Foundation ($9.00 net recorded on ledger).',
+        actorName: creatorMateo.displayName,
+        actorAvatarUrl: creatorMateo.avatarUrl,
+        targetTab: 'creator',
+        read: false,
+        createdAt: new Date(Date.now() - 1000 * 60 * 240).toISOString(),
+      },
+    ];
+
+    this.auditLogs = [
+      {
+        id: 'audit-seed-1',
+        actorId: founderUser.id,
+        actorName: founderUser.displayName,
+        action: 'SYSTEM_BOOT',
+        target: 'GIRMAIC WORLDLINK',
+        details: 'Global multilingual nodes, Guardian AI safety checks, and double-entry ledger initialized.',
+        createdAt: new Date(Date.now() - 1000 * 60 * 30).toISOString(),
+      },
+      {
+        id: 'audit-seed-2',
+        actorId: 'guardian-ai',
+        actorName: 'Guardian AI',
+        action: 'AUTO_MODERATION',
+        target: 'comm-flagged-temp',
+        details: 'Quarantined automated spam link under platform safety policy.',
+        createdAt: new Date(Date.now() - 1000 * 60 * 90).toISOString(),
+      },
+    ];
+
+    // Seed global Studio Calls & Studio Meetings
+    const seedMeetings: StudioMeeting[] = [
+      {
+        id: 'studio-addis-global-01',
+        code: 'GWL-2027',
+        title: 'Dire Dawa & Global Founders Studio',
+        description: 'Open multilingual studio session uniting innovators, creators, and educators across Amharic, Afaan Oromo, English, Swahili, and Arabic.',
+        hostId: founderUser.id,
+        hostName: founderUser.displayName,
+        hostAvatarUrl: founderUser.avatarUrl,
+        meetingType: 'studio_call',
+        primaryLanguage: 'am',
+        participantsCount: 18,
+        isLive: true,
+        createdAt: new Date(Date.now() - 1000 * 60 * 25).toISOString(),
+      },
+      {
+        id: 'studio-east-africa-02',
+        code: 'EAL-8840',
+        title: 'East Africa Creators Group Call',
+        description: 'Live collaborative call on HD mobile storytelling, low-bandwidth audio clarity, and cross-border creator rewards.',
+        hostId: creatorAmina.id,
+        hostName: creatorAmina.displayName,
+        hostAvatarUrl: creatorAmina.avatarUrl,
+        meetingType: 'group_call',
+        primaryLanguage: 'sw',
+        participantsCount: 9,
+        isLive: true,
+        createdAt: new Date(Date.now() - 1000 * 60 * 48).toISOString(),
+      },
+      {
+        id: 'studio-world-townhall-03',
+        code: 'ONE-WORLD',
+        title: 'WorldLink Community Town Hall',
+        description: 'Public global forum respecting international standards, privacy rights, and open multilingual civic governance.',
+        hostId: creatorLuc.id,
+        hostName: creatorLuc.displayName,
+        hostAvatarUrl: creatorLuc.avatarUrl,
+        meetingType: 'town_hall',
+        primaryLanguage: 'en',
+        participantsCount: 34,
+        isLive: true,
+        createdAt: new Date(Date.now() - 1000 * 60 * 75).toISOString(),
+      },
+    ];
+    for (const m of seedMeetings) {
+      this.studioMeetings.set(m.id, m);
+    }
   }
 
   public getSystemMetrics(): SystemHealthMetrics {
     return {
       serverStatus: 'healthy',
       uptimeSeconds: Math.floor((Date.now() - this.startTime) / 1000),
-      activeWebSocketConnections: 84,
+      activeWebSocketConnections: realtimeManager.getActiveConnectionsCount(),
       geminiApiLatencyMs: 240,
       avgNetworkBandwidthKbps: 480,
       moderationQueueLength: Array.from(this.moderationCases.values()).filter((c) => c.status === 'pending').length,

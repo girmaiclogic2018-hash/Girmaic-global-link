@@ -6,10 +6,8 @@ import {
   XCircle,
   MinusCircle,
   Award,
-  Globe,
-  Plus,
-  ShieldCheck,
   Check,
+  Loader2,
 } from 'lucide-react';
 import { Community, GovernanceProposal, User } from '../types';
 
@@ -17,6 +15,7 @@ interface CommunitiesViewProps {
   communities: Community[];
   proposals: GovernanceProposal[];
   currentUser: User | null;
+  onJoinCommunity: (communityId: string) => Promise<void> | void;
   onVoteProposal: (proposalId: string, vote: 'yes' | 'no' | 'abstain') => void;
 }
 
@@ -24,12 +23,20 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
   communities,
   proposals,
   currentUser,
+  onJoinCommunity,
   onVoteProposal,
 }) => {
-  const [selectedCommunityId, setSelectedCommunityId] = useState<string>(communities[0]?.id || '');
   const [activeTab, setActiveTab] = useState<'communities' | 'governance'>('communities');
+  const [joiningId, setJoiningId] = useState<string | null>(null);
 
-  const selectedCommunity = communities.find((c) => c.id === selectedCommunityId) || communities[0];
+  const handleJoinClick = async (communityId: string) => {
+    setJoiningId(communityId);
+    try {
+      await onJoinCommunity(communityId);
+    } finally {
+      setJoiningId(null);
+    }
+  };
 
   return (
     <div className="max-w-6xl mx-auto py-6 px-4 space-y-6">
@@ -72,12 +79,16 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
             >
               <div>
                 <div className="h-32 bg-slate-800 relative overflow-hidden">
-                  <img src={comm.coverImageUrl} alt="" className="w-full h-full object-cover opacity-80" />
+                  <img
+                    src={comm.coverImageUrl}
+                    alt={`${comm.name} cover`}
+                    className="w-full h-full object-cover opacity-80"
+                  />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-900 to-transparent" />
                   <div className="absolute bottom-3 left-4 flex items-center gap-2">
                     <img
                       src={comm.iconUrl}
-                      alt=""
+                      alt={`${comm.name} icon`}
                       className="w-10 h-10 rounded-2xl object-cover ring-2 ring-amber-400 bg-slate-950"
                     />
                     <div>
@@ -107,15 +118,32 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
               </div>
 
               <div className="p-4 pt-0">
-                <button className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition">
-                  {comm.isJoined ? 'Joined Community' : 'Join Community'}
+                <button
+                  onClick={() => handleJoinClick(comm.id)}
+                  disabled={joiningId === comm.id}
+                  className={`w-full py-2 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 border ${
+                    comm.isJoined
+                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/40'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                  }`}
+                >
+                  {joiningId === comm.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : comm.isJoined ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" /> Joined Community
+                    </>
+                  ) : currentUser ? (
+                    'Join Community'
+                  ) : (
+                    'Sign In to Join'
+                  )}
                 </button>
               </div>
             </div>
           ))}
         </div>
       ) : (
-        /* Governance Proposals */
         <div className="space-y-6">
           <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-200 flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -129,10 +157,11 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
 
           <div className="space-y-4">
             {proposals.map((prop) => {
-              const totalVotes = prop.yesVotes + prop.noVotes + prop.abstainVotes || 1;
-              const yesPct = Math.round((prop.yesVotes / totalVotes) * 100);
-              const noPct = Math.round((prop.noVotes / totalVotes) * 100);
-              const abstainPct = Math.round((prop.abstainVotes / totalVotes) * 100);
+              const rawTotal = prop.yesVotes + prop.noVotes + prop.abstainVotes;
+              const denom = rawTotal || 1;
+              const yesPct = Math.round((prop.yesVotes / denom) * 100);
+              const noPct = Math.round((prop.noVotes / denom) * 100);
+              const abstainPct = Math.round((prop.abstainVotes / denom) * 100);
 
               return (
                 <div
@@ -154,7 +183,7 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
                     <div className="text-right text-xs text-slate-400 shrink-0">
                       <div>Total Votes Cast</div>
                       <div className="text-base font-bold text-amber-400 font-mono">
-                        {totalVotes.toLocaleString()}
+                        {rawTotal.toLocaleString()}
                       </div>
                     </div>
                   </div>
@@ -177,8 +206,10 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
                   </div>
 
                   {/* Voting Action Buttons */}
-                  <div className="flex items-center gap-3 pt-2 border-t border-slate-800">
-                    <span className="text-xs text-slate-400 font-medium">Cast Your Vote:</span>
+                  <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
+                    <span className="text-xs text-slate-400 font-medium">
+                      {currentUser ? 'Cast Your Vote:' : 'Sign in to vote:'}
+                    </span>
                     <button
                       onClick={() => onVoteProposal(prop.id, 'yes')}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition border ${

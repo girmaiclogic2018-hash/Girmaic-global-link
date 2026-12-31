@@ -15,6 +15,7 @@ import {
   Clock,
   CloudOff,
   Check,
+  Upload,
 } from 'lucide-react';
 import { INITIAL_LANGUAGES, User } from '../types';
 import {
@@ -33,6 +34,7 @@ interface CreatePostModalProps {
     content: string;
     mediaType: 'none' | 'image' | 'video' | 'poll';
     mediaUrl?: string;
+    mediaAlt?: string;
     tags: string[];
     originalLanguage: string;
     pollData?: { question: string; options: Array<{ id: string; text: string; votes: number }>; totalVotes: number };
@@ -50,6 +52,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const [content, setContent] = useState('');
   const [mediaType, setMediaType] = useState<'none' | 'image' | 'video' | 'poll'>('none');
   const [mediaUrl, setMediaUrl] = useState('');
+  const [mediaAlt, setMediaAlt] = useState('');
   const [tagsInput, setTagsInput] = useState('WorldLink, GlobalVoice');
   const [originalLanguage, setOriginalLanguage] = useState(currentUser?.primaryLanguage || 'en');
 
@@ -62,7 +65,48 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const [savedDrafts, setSavedDrafts] = useState<PostDraft[]>([]);
   const [showDraftsList, setShowDraftsList] = useState(false);
   const [draftFeedback, setDraftFeedback] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+
+  const handleMediaFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setUploadError(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const isImg = file.type.startsWith('image/');
+    const isVid = file.type.startsWith('video/');
+    if (mediaType === 'image' && !isImg) {
+      setUploadError('Please select a PNG, JPG, WebP, or GIF photo.');
+      return;
+    }
+    if (mediaType === 'video' && !isVid) {
+      setUploadError('Please select an MP4, WebM, MOV, or OGG video.');
+      return;
+    }
+    const maxBytes = mediaType === 'image' ? 1_900_000 : 6_000_000;
+    if (file.size > maxBytes) {
+      setUploadError(
+        mediaType === 'image'
+          ? 'Photo is too large (max ~1.8 MB). Please choose a smaller photo.'
+          : 'Video is too large for direct upload (max ~6 MB). Use a shorter clip or paste a video URL.'
+      );
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setMediaUrl(reader.result);
+        setUploadedFileName(file.name);
+        if (!mediaAlt.trim()) {
+          setMediaAlt(file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' '));
+        }
+      }
+    };
+    reader.onerror = () => setUploadError('Could not read the selected file.');
+    reader.readAsDataURL(file);
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -98,6 +142,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       content,
       mediaType,
       mediaUrl: mediaUrl.trim() || undefined,
+      mediaAlt: mediaAlt.trim() || undefined,
       tags: tagsInput
         .split(',')
         .map((t) => t.trim().replace(/^#/, ''))
@@ -125,6 +170,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     setContent(draft.content);
     setMediaType(draft.mediaType);
     setMediaUrl(draft.mediaUrl || '');
+    setMediaAlt(draft.mediaAlt || '');
     setTagsInput(draft.tags ? draft.tags.join(', ') : 'WorldLink');
     setOriginalLanguage(draft.originalLanguage || 'en');
     if (draft.pollData) {
@@ -194,10 +240,17 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
         content,
         mediaType,
         mediaUrl: mediaUrl.trim() || undefined,
+        mediaAlt: mediaAlt.trim() || undefined,
         tags,
         originalLanguage,
         pollData,
       });
+      setContent('');
+      setMediaUrl('');
+      setMediaAlt('');
+      setUploadedFileName(null);
+      setUploadError(null);
+      setMediaType('none');
       onClose();
     } finally {
       setIsSubmitting(false);
@@ -303,19 +356,76 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
             </div>
           </div>
 
-          {/* Media URL Input */}
+          {/* Media File Upload, URL & Accessibility Alt Text */}
           {(mediaType === 'image' || mediaType === 'video') && (
-            <div className="space-y-1.5">
-              <label className="text-[11px] text-slate-400 font-semibold uppercase">
-                {mediaType === 'image' ? 'Image URL' : 'Video URL (MP4 / WebM)'}
-              </label>
-              <input
-                type="url"
-                value={mediaUrl}
-                onChange={(e) => setMediaUrl(e.target.value)}
-                placeholder={mediaType === 'image' ? 'https://... image link' : 'https://... video link'}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-amber-400"
-              />
+            <div className="space-y-3 p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-semibold cursor-pointer transition">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{mediaType === 'image' ? 'Upload Photo from Device' : 'Upload Short Video'}</span>
+                  <input
+                    type="file"
+                    accept={mediaType === 'image' ? 'image/png,image/jpeg,image/webp,image/gif' : 'video/mp4,video/webm,video/quicktime,video/ogg'}
+                    onChange={handleMediaFileSelect}
+                    className="hidden"
+                  />
+                </label>
+                {uploadedFileName && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMediaUrl('');
+                      setUploadedFileName(null);
+                    }}
+                    className="text-[11px] text-rose-300 hover:text-rose-200 underline"
+                  >
+                    Remove {uploadedFileName}
+                  </button>
+                )}
+              </div>
+
+              {uploadError && (
+                <p className="text-xs text-rose-300">{uploadError}</p>
+              )}
+
+              {mediaUrl && (
+                <div className="rounded-xl overflow-hidden border border-slate-800 bg-black max-h-52 flex items-center justify-center">
+                  {mediaType === 'image' ? (
+                    <img src={mediaUrl} alt={mediaAlt || 'Upload preview'} className="max-h-52 w-full object-contain" />
+                  ) : (
+                    <video src={mediaUrl} controls className="max-h-52 w-full" />
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400 font-semibold">
+                  {mediaType === 'image' ? 'Or paste image URL' : 'Or paste video URL (MP4 / WebM)'}
+                </label>
+                <input
+                  type="url"
+                  value={mediaUrl.startsWith('data:') ? '' : mediaUrl}
+                  onChange={(e) => {
+                    setUploadedFileName(null);
+                    setMediaUrl(e.target.value);
+                  }}
+                  placeholder={mediaType === 'image' ? 'https://... image link' : 'https://... video link'}
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-amber-400"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400 font-semibold">
+                  Descriptive text (alt text for screen readers)
+                </label>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={mediaAlt}
+                  onChange={(e) => setMediaAlt(e.target.value)}
+                  placeholder="Briefly describe what appears in this photo or video..."
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-amber-400"
+                />
+              </div>
             </div>
           )}
 

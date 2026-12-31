@@ -70,6 +70,7 @@ export interface Post {
   translations?: Record<string, string>; // langCode -> translatedText
   mediaType: 'none' | 'image' | 'video' | 'audio' | 'poll';
   mediaUrl?: string;
+  mediaAlt?: string;
   thumbnailUrl?: string;
   videoDurationSec?: number;
   audioDurationSec?: number;
@@ -85,6 +86,7 @@ export interface Post {
   commentsCount: number;
   sharesCount: number;
   repostsCount: number;
+  hasReposted?: boolean;
   bookmarksCount: number;
   hasBookmarked?: boolean;
   safetyScore?: number; // 0-100 (100 is cleanest)
@@ -93,6 +95,7 @@ export interface Post {
   isOfflineDraft?: boolean;
   syncStatus?: 'synced' | 'pending' | 'syncing';
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Comment {
@@ -121,7 +124,7 @@ export interface DirectMessage {
   content: string;
   originalLanguage: string;
   translations?: Record<string, string>;
-  mediaType?: 'text' | 'image' | 'voice' | 'file';
+  mediaType?: 'text' | 'image' | 'video' | 'voice' | 'file';
   mediaUrl?: string;
   voiceDurationSec?: number;
   isAiTranslated?: boolean;
@@ -235,3 +238,140 @@ export interface SystemHealthMetrics {
   liveStreamsActive: number;
   totalPlatformRevenueUSD: number;
 }
+
+export interface NotificationItem {
+  id: string;
+  recipientId: string; // userId or 'all'
+  type: 'like' | 'comment' | 'mention' | 'proposal' | 'tip' | 'system';
+  title: string;
+  message: string;
+  actorName?: string;
+  actorAvatarUrl?: string;
+  targetTab?: 'feed' | 'reels' | 'messages' | 'live' | 'communities' | 'creator' | 'founder';
+  targetId?: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface AccessibilitySettings {
+  highContrast: boolean;
+  descriptiveMediaText: boolean;
+  reducedMotion: boolean;
+  largeText: boolean;
+}
+
+export interface PublicUserSummary {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  bio: string;
+  primaryLanguage: string;
+  spokenLanguages: string[];
+  location?: string;
+  isCreator: boolean;
+  isVerified: boolean;
+  verificationBadgeType?: 'founder' | 'human' | 'creator' | 'organization';
+  followerCount: number;
+  followingCount: number;
+  role: 'founder' | 'admin' | 'moderator' | 'creator' | 'user';
+}
+
+export interface SearchResults {
+  query: string;
+  posts: Post[];
+  communities: Community[];
+  users: PublicUserSummary[];
+}
+
+export interface Transaction {
+  id: string;
+  senderId: string;
+  recipientId: string;
+  type: 'tip' | 'subscription' | 'bounty' | 'payout' | 'grant';
+  grossAmount: number;
+  platformFee: number;
+  creatorNetAmount: number;
+  currency: string;
+  status: 'completed' | 'pending' | 'failed';
+  ledgerHash: string;
+  createdAt: string;
+  memo?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorId: string;
+  actorName: string;
+  action: string;
+  target: string;
+  details: string;
+  createdAt: string;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  language: string;
+  createdAt: string;
+  isOffline?: boolean;
+  voiceUsed?: string;
+}
+
+export interface FounderInquiry {
+  id: string;
+  name: string;
+  email: string;
+  organization?: string;
+  category: 'partnership' | 'press' | 'investor' | 'support' | 'community';
+  language: string;
+  subject: string;
+  message: string;
+  status: 'new' | 'reviewed' | 'replied';
+  createdAt: string;
+}
+
+export interface ContactRecord {
+  id: string;
+  ownerId: string;
+  linkedUserId?: string;
+  name: string;
+  handle?: string;
+  phoneOrEmail: string;
+  primaryLanguage: string;
+  country?: string;
+  note?: string;
+  avatarUrl: string;
+  createdAt: string;
+}
+
+export interface CallHistoryEntry {
+  id: string;
+  ownerId: string;
+  callType: 'voice' | 'video' | 'group' | 'studio';
+  targetName: string;
+  participants: string[];
+  durationSec: number;
+  language: string;
+  status: 'completed' | 'missed' | 'scheduled';
+  createdAt: string;
+}
+
+export interface StudioMeeting {
+  id: string;
+  code: string;
+  title: string;
+  description: string;
+  hostId: string;
+  hostName: string;
+  hostAvatarUrl: string;
+  meetingType: 'studio_call' | 'group_call' | 'town_hall';
+  primaryLanguage: string;
+  participantsCount: number;
+  isLive: boolean;
+  scheduledAt?: string;
+  createdAt: string;
+}
+
+

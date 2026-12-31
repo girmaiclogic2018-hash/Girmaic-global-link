@@ -18,9 +18,29 @@ import {
 export type {};
 declare const self: ServiceWorkerGlobalScope;
 
-const STATIC_CACHE = 'worldlink-static-v2';
-const API_CACHE = 'worldlink-api-v2';
-const COMPRESSED_IMAGE_CACHE = 'worldlink-compressed-images-v2';
+const STATIC_CACHE = 'worldlink-static-v8';
+const API_CACHE = 'worldlink-api-v8';
+const COMPRESSED_IMAGE_CACHE = 'worldlink-compressed-images-v8';
+
+const PRIVATE_API_PREFIXES = [
+  '/api/auth',
+  '/api/ai',
+  '/api/contact',
+  '/api/contacts',
+  '/api/calls',
+  '/api/meetings',
+  '/api/founder',
+  '/api/privacy',
+  '/api/conversations',
+  '/api/creator',
+  '/api/moderation',
+  '/api/notifications',
+];
+
+function isPrivateApiRequest(request: Request, url: URL): boolean {
+  if (request.headers.has('Authorization')) return true;
+  return PRIVATE_API_PREFIXES.some((prefix) => url.pathname.startsWith(prefix));
+}
 
 // -----------------------------------------------------------------------------
 // 1. PRE-CACHE MANIFEST
@@ -29,16 +49,20 @@ const APP_SHELL = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/src/main.tsx',
-  '/src/App.tsx',
 ];
 
-const CRITICAL_CSS = [
-  '/src/index.css',
-];
+const CRITICAL_CSS: string[] = [];
 
 const CRITICAL_IMAGES = [
-  '/icon.svg',
+  '/girmaic-logo.png',
+  '/girmaic-logo.jpg',
+  '/pwa-192x192.png',
+  '/pwa-512x512.png',
+  '/pwa-maskable-512x512.png',
+  '/apple-touch-icon.png',
+  '/founder-emblem.jpg',
+  '/worldlink-2027-hero.jpg',
+  '/habesha-tibeb-banner.jpg',
 ];
 
 const PRECACHE_ASSETS = [
@@ -124,7 +148,7 @@ function isImageRequest(request: Request, url: URL): boolean {
   if (imageExtensions.some((ext) => pathnameLower.endsWith(ext))) return true;
   if (url.hostname.includes('unsplash.com') || url.hostname.includes('images.')) return true;
   const acceptHeader = request.headers.get('Accept') || '';
-  if (acceptHeader.includes('image/')) return true;
+  if (acceptHeader.startsWith('image/')) return true;
   return false;
 }
 
@@ -267,6 +291,11 @@ async function handleImageRequest(event: FetchEvent, request: Request, url: URL)
 
       if (!networkResponse.ok && networkResponse.type !== 'opaque') {
         throw new Error(`Image network fetch failed: ${networkResponse.status}`);
+      }
+
+      // Opaque cross-origin responses expose an empty 0-byte blob; return directly without caching
+      if (networkResponse.type === 'opaque') {
+        return networkResponse;
       }
 
       // Read blob and perform standard compression transformation
@@ -436,6 +465,10 @@ self.addEventListener('fetch', (event: FetchEvent) => {
               content: body.content || '',
               mediaType: body.mediaType || 'none',
               mediaUrl: body.mediaUrl || undefined,
+              mediaAlt:
+                typeof body.mediaAlt === 'string' && body.mediaAlt.trim()
+                  ? body.mediaAlt.trim().slice(0, 300)
+                  : undefined,
               tags: body.tags || ['OfflineDraft'],
               originalLanguage: body.originalLanguage || 'en',
               pollData: body.pollData || undefined,
@@ -505,7 +538,12 @@ self.addEventListener('fetch', (event: FetchEvent) => {
       return;
     }
 
-    // Stale-While-Revalidate for Network-First GET API Requests
+    // Never cache private or authenticated API responses in shared SW CacheStorage
+    if (request.method === 'GET' && isPrivateApiRequest(request, url)) {
+      return;
+    }
+
+    // Stale-While-Revalidate for public Network-First GET API Requests
     if (request.method === 'GET') {
       event.respondWith(
         (async () => {
@@ -674,22 +712,30 @@ self.addEventListener('fetch', (event: FetchEvent) => {
  * the UI once the sync concludes.
  */
 async function syncPendingDrafts(): Promise<{ syncedCount: number; syncedPosts: any[] }> {
-  console.log('[SW] Background sync in progress: Retrieving offline drafts from IndexedDB using existing utility...');
+  console.log('[SW] Background sync triggered: Checking offline drafts...');
 
-  // Retrieve stored offline drafts using the existing utility
   const drafts: PostDraft[] = await getAllDraftsFromIndexedDB();
   if (!drafts || drafts.length === 0) {
-    console.log('[SW] No pending drafts found in IndexedDB.');
     return { syncedCount: 0, syncedPosts: [] };
   }
 
-  console.log(`[SW] Found ${drafts.length} offline draft(s) to synchronize. Starting background POST requests...`);
+  // Notify open client windows (which hold the in-memory session token) to flush drafts safely
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  if (clients.length > 0) {
+    clients.forEach((c) =>
+      c.postMessage({
+        type: 'TRIGGER_CLIENT_SYNC',
+        payload: { pendingCount: drafts.length },
+      })
+    );
+    return { syncedCount: 0, syncedPosts: [] };
+  }
+
   const syncedPosts: any[] = [];
   let syncedCount = 0;
 
   for (const draft of drafts) {
     try {
-      console.log(`[SW] Background POST /api/feed for draft ID: ${draft.id}`);
       const response = await fetch('/api/feed', {
         method: 'POST',
         headers: {
@@ -700,27 +746,30 @@ async function syncPendingDrafts(): Promise<{ syncedCount: number; syncedPosts: 
           content: draft.content,
           mediaType: draft.mediaType || 'none',
           mediaUrl: draft.mediaUrl,
+          mediaAlt: draft.mediaAlt,
           tags: draft.tags && draft.tags.length > 0 ? draft.tags : ['WorldLink'],
           originalLanguage: draft.originalLanguage || 'en',
           pollData: draft.pollData,
         }),
       });
 
+      if (response.status === 401) {
+        // Requires user sign-in inside an active window; keep drafts safely queued
+        break;
+      }
+
       if (response.ok) {
         const data = await response.json();
         if (data.post) {
           syncedPosts.push(data.post);
         }
-        // Delete successfully published draft from IndexedDB using the existing utility
         await deleteDraftFromIndexedDB(draft.id);
         syncedCount++;
-        console.log(`[SW] Successfully synced and deleted draft from IndexedDB: ${draft.id}`);
       } else {
         console.warn(`[SW] Background POST failed for draft ${draft.id} with status: ${response.status}`);
       }
     } catch (e) {
       console.warn('[SW] Sync attempt halted due to network disconnection:', draft.id, e);
-      // Abort loop if network drops during iteration so remaining drafts stay intact
       break;
     }
   }

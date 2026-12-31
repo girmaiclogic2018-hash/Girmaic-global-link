@@ -1,14 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Radio,
   Users,
   DollarSign,
-  Heart,
   Send,
   Sparkles,
-  Award,
   ShieldCheck,
   CheckCircle2,
+  Eye,
 } from 'lucide-react';
 import { LiveStream, User, INITIAL_LANGUAGES } from '../types';
 
@@ -16,6 +15,7 @@ interface LiveStreamViewProps {
   liveStreams: LiveStream[];
   currentUser: User | null;
   selectedLanguage: string;
+  descriptiveMediaText?: boolean;
   onSendTip: (streamId: string, amount: number) => Promise<any>;
 }
 
@@ -23,6 +23,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   liveStreams,
   currentUser,
   selectedLanguage,
+  descriptiveMediaText = false,
   onSendTip,
 }) => {
   const [activeStreamId, setActiveStreamId] = useState<string>(liveStreams[0]?.id || '');
@@ -35,9 +36,15 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   const [showTipModal, setShowTipModal] = useState(false);
   const [tipAmount, setTipAmount] = useState(10);
   const [recentTipReceipt, setRecentTipReceipt] = useState<any | null>(null);
+  const [tipError, setTipError] = useState<string | null>(null);
 
   const activeStream = liveStreams.find((s) => s.id === activeStreamId) || liveStreams[0];
   const currentLangObj = INITIAL_LANGUAGES.find((l) => l.code === selectedLanguage) || INITIAL_LANGUAGES[0];
+
+  useEffect(() => {
+    setRecentTipReceipt(null);
+    setTipError(null);
+  }, [activeStreamId]);
 
   if (!activeStream) {
     return (
@@ -54,8 +61,8 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     setChatMessages((prev) => [
       ...prev,
       {
-        user: currentUser?.displayName || 'User',
-        text: chatInput,
+        user: currentUser?.displayName || 'Guest',
+        text: chatInput.trim(),
         lang: selectedLanguage,
       },
     ]);
@@ -63,24 +70,54 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   };
 
   const handleConfirmTip = async () => {
+    setTipError(null);
     try {
       const res = await onSendTip(activeStream.id, tipAmount);
-      setRecentTipReceipt(res.transaction);
+      if (res?.error) {
+        setTipError(res.error);
+        return;
+      }
+      if (res?.transaction) {
+        setRecentTipReceipt(res.transaction);
+      }
       setShowTipModal(false);
-    } catch (e) {
-      console.error(e);
+    } catch {
+      setTipError('Could not process tip. Please sign in and try again.');
     }
   };
 
   return (
     <div className="max-w-6xl mx-auto py-6 px-4 space-y-6">
+      {/* Stream Switcher */}
+      {liveStreams.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {liveStreams.map((stream) => {
+            const isSelected = stream.id === activeStream.id;
+            return (
+              <button
+                key={stream.id}
+                onClick={() => setActiveStreamId(stream.id)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition flex items-center gap-2 ${
+                  isSelected
+                    ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                <span className="truncate max-w-[200px]">{stream.title}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left: Stream Video Player */}
         <div className="lg:col-span-2 space-y-4">
           <div className="relative aspect-video rounded-3xl bg-black border border-slate-800 shadow-2xl overflow-hidden group">
             <img
               src={activeStream.thumbnailUrl}
-              alt={activeStream.title}
+              alt={`${activeStream.title} hosted by ${activeStream.creator.displayName}`}
               className="w-full h-full object-cover opacity-90"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/30" />
@@ -96,13 +133,13 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             </div>
 
             {/* Overlay Title & Creator */}
-            <div className="absolute bottom-4 left-4 right-4 flex items-end justify-between">
+            <div className="absolute bottom-4 left-4 right-4 flex items-end justify-between gap-2">
               <div className="space-y-1">
                 <h2 className="text-base sm:text-lg font-bold text-white drop-shadow-md">{activeStream.title}</h2>
                 <div className="flex items-center gap-2">
                   <img
                     src={activeStream.creator.avatarUrl}
-                    alt=""
+                    alt={activeStream.creator.displayName}
                     className="w-6 h-6 rounded-full object-cover ring-1 ring-amber-400"
                   />
                   <span className="text-xs text-slate-200 font-medium">{activeStream.creator.displayName}</span>
@@ -114,15 +151,30 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                 </div>
               </div>
 
-              {/* Tip Button */}
               <button
-                onClick={() => setShowTipModal(true)}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-xs shadow-lg transition"
+                onClick={() => {
+                  setTipError(null);
+                  setShowTipModal(true);
+                }}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-xs shadow-lg transition shrink-0"
               >
                 <DollarSign className="w-4 h-4" /> Tip Creator
               </button>
             </div>
           </div>
+
+          {descriptiveMediaText && (
+            <div
+              className="p-3 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-200 flex items-start gap-2"
+              role="note"
+            >
+              <Eye className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <span>
+                <strong className="text-emerald-300">Livestream description:</strong> {activeStream.title} —{' '}
+                {activeStream.description}
+              </span>
+            </div>
+          )}
 
           {/* Stream Description & Transparency Note */}
           <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-2">
@@ -135,7 +187,6 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             </div>
           </div>
 
-          {/* Cryptographic Transaction Receipt if recently tipped */}
           {recentTipReceipt && (
             <div className="p-4 rounded-2xl bg-emerald-950/20 border border-emerald-500/30 text-emerald-200 space-y-1 text-xs">
               <div className="flex items-center gap-2 font-bold text-emerald-400">
@@ -161,11 +212,10 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
               <span className="text-[10px] text-amber-400 font-mono">({currentLangObj.name})</span>
             </h3>
             <span className="text-[10px] text-slate-400 flex items-center gap-1">
-              <Sparkles className="w-3 h-3 text-sky-400" /> Auto-Translated
+              <Sparkles className="w-3 h-3 text-sky-400" /> Live
             </span>
           </div>
 
-          {/* Messages */}
           <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
             {chatMessages.map((msg, i) => (
               <div key={i} className="p-2.5 rounded-xl bg-slate-800/60 border border-slate-700/50 text-xs space-y-1">
@@ -178,7 +228,6 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             ))}
           </div>
 
-          {/* Chat Input */}
           <div className="p-3 border-t border-slate-800 bg-slate-950/60 flex items-center gap-2">
             <input
               type="text"
@@ -209,6 +258,12 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             <p className="text-xs text-slate-300">
               Select an amount to send directly to this creator. Backed by GIRMAIC WORLDLINK immutable ledger.
             </p>
+
+            {tipError && (
+              <div className="p-2.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
+                {tipError}
+              </div>
+            )}
 
             <div className="grid grid-cols-4 gap-2">
               {[5, 10, 20, 50].map((val) => (

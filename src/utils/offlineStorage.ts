@@ -3,6 +3,7 @@ export interface PostDraft {
   content: string;
   mediaType: 'none' | 'image' | 'video' | 'poll';
   mediaUrl?: string;
+  mediaAlt?: string;
   tags: string[];
   originalLanguage: string;
   pollData?: {
@@ -118,48 +119,79 @@ function getDraftsFromLocalStorage(): PostDraft[] {
   }
 }
 
-export async function syncAllDraftsToServer(): Promise<{ syncedCount: number; syncedPosts: any[] }> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return { syncedCount: 0, syncedPosts: [] };
+// In-memory auth token getter so session tokens are never stored in localStorage/sessionStorage
+let syncAuthTokenGetter: (() => string | null) | null = null;
+
+export function setSyncAuthTokenGetter(getter: () => string | null) {
+  syncAuthTokenGetter = getter;
+}
+
+let activeSyncPromise: Promise<{ syncedCount: number; syncedPosts: any[] }> | null = null;
+
+export function syncAllDraftsToServer(): Promise<{ syncedCount: number; syncedPosts: any[] }> {
+  if (activeSyncPromise) {
+    return activeSyncPromise;
   }
 
-  const drafts = await getAllDraftsFromIndexedDB();
-  if (drafts.length === 0) {
-    return { syncedCount: 0, syncedPosts: [] };
-  }
-
-  const syncedPosts: any[] = [];
-  let syncedCount = 0;
-
-  for (const draft of drafts) {
-    try {
-      const res = await fetch('/api/feed', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          content: draft.content,
-          mediaType: draft.mediaType,
-          mediaUrl: draft.mediaUrl,
-          tags: draft.tags,
-          originalLanguage: draft.originalLanguage,
-          pollData: draft.pollData,
-        }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.post) {
-          syncedPosts.push(data.post);
-        }
-        await deleteDraftFromIndexedDB(draft.id);
-        syncedCount++;
-      }
-    } catch (err) {
-      console.warn(`Could not sync draft ${draft.id}:`, err);
-      // Stop loop if offline again
-      if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+  activeSyncPromise = (async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return { syncedCount: 0, syncedPosts: [] };
     }
-  }
 
-  return { syncedCount, syncedPosts };
+    const token = syncAuthTokenGetter ? syncAuthTokenGetter() : null;
+    if (!token) {
+      return { syncedCount: 0, syncedPosts: [] };
+    }
+
+    const drafts = await getAllDraftsFromIndexedDB();
+    if (drafts.length === 0) {
+      return { syncedCount: 0, syncedPosts: [] };
+    }
+
+    const syncedPosts: any[] = [];
+    let syncedCount = 0;
+
+    for (const draft of drafts) {
+      try {
+        const res = await fetch('/api/feed', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            content: draft.content,
+            mediaType: draft.mediaType,
+            mediaUrl: draft.mediaUrl,
+            mediaAlt: draft.mediaAlt,
+            tags: draft.tags,
+            originalLanguage: draft.originalLanguage,
+            pollData: draft.pollData,
+          }),
+        });
+
+        if (res.status === 401) {
+          break;
+        }
+
+        if (res.ok) {
+          const data = await res.json();
+          if (data.post) {
+            syncedPosts.push(data.post);
+          }
+          await deleteDraftFromIndexedDB(draft.id);
+          syncedCount++;
+        }
+      } catch (err) {
+        console.warn(`Could not sync draft ${draft.id}:`, err);
+        if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+      }
+    }
+
+    return { syncedCount, syncedPosts };
+  })().finally(() => {
+    activeSyncPromise = null;
+  });
+
+  return activeSyncPromise;
 }

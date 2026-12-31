@@ -51,6 +51,17 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
         console.log('[PWA] Received DRAFT_SAVED_OFFLINE from SW:', event.data.payload);
         window.dispatchEvent(new CustomEvent('worldlink-draft-saved', { detail: event.data.payload }));
       }
+
+      if (event.data.type === 'TRIGGER_CLIENT_SYNC') {
+        syncAllDraftsToServer()
+          .then((result) => {
+            if (result.syncedCount > 0) {
+              notifySyncListeners(result);
+              window.dispatchEvent(new CustomEvent('worldlink-drafts-synced', { detail: result }));
+            }
+          })
+          .catch((e) => console.warn('[PWA] Client sync trigger failed:', e));
+      }
     });
 
     // Handle online connectivity restoration
